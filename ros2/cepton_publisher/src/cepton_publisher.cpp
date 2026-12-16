@@ -177,7 +177,9 @@ void CeptonPublisher::publish_points(
   static unordered_map<CeptonSensorHandle, uint8_t> frame_counter;
   static unordered_map<CeptonSensorHandle, size_t> aggregated_point_count;
 
-  // Make sure the buffer is ready to be written (publish not in progress)
+  // Make sure the buffer is ready to be written (publish not in progress).
+  // The publish task reads the buffers in place, so this wait must stay before
+  // any write to them.
   if (pub_fut_.valid()) pub_fut_.wait();
 
   // Write the cloud into our buffer for publishing.
@@ -471,21 +473,25 @@ void CeptonPublisher::publish_points(
 
   // Publish. Creating the publish future means we can no longer write buffers
   // until the publish completes.
+  // The task reads the buffer in place instead of copying it (~26 MB per frame
+  // for an X120Ultra). This relies on the wait on pub_fut_ above: the next call
+  // waits for this publish to finish before it writes to any buffer.
   {
-    pub_fut_ = std::async(std::launch::async, [this, start_timestamp, n_points, handle, cloud]() {
+    const PointCloud2* out = &cloud;
+    pub_fut_ = std::async(std::launch::async, [this, handle, out]() {
       // Publish points
-      points_publisher->publish(cloud);
+      points_publisher->publish(*out);
 
       // Publish by handle - create publisher if needed
       if (use_handle_for_pcl2_) {
         ensure_pcl2_publisher(handle, "handle_" + to_string(handle), handle_points_publisher);
-        handle_points_publisher[handle]->publish(cloud);
+        handle_points_publisher[handle]->publish(*out);
       }
 
       // If info packet is received to link handle to serial number, publish
       // by serial number
       if (serial_points_publisher.count(handle) && use_sn_for_pcl2_)
-        serial_points_publisher[handle]->publish(cloud);
+        serial_points_publisher[handle]->publish(*out);
     });
   }
 }
